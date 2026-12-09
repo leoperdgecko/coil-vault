@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Coil Vault</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&family=Nunito:wght@500;700;800&display=swap">
+<script>
+/* Connects the game to the Coil Vault server and provides the same room calls the game already uses. */
+(function(){
+  var qs=new URLSearchParams(location.search);
+  var roomName=(qs.get('room')||'main');
+  var myId='';try{myId=sessionStorage.getItem('cvId')||''}catch(e){}
+  if(!myId){myId=Array.from(crypto.getRandomValues(new Uint8Array(9)),function(b){return (b%36).toString(36)}).join('')+Date.now().toString(36);try{sessionStorage.setItem('cvId',myId)}catch(e){}}
+  var jm={},handlers={},peerMap=new Map(),snapshot=Object.freeze([]),listeners=[],pending={},myPr={},ws=null,open=false,ready=null,flushT=0,dirty=false,ch={joined:[],left:[],updated:[]},chT=0,retry=0;
+  function mk(id,pr){return Object.freeze({peer:id,by:null,isMe:id===myId,sameTab:id===myId,kind:'viewer',guest:false,presence:Object.freeze(Object.assign({},pr)),updatedAt:Date.now()})}
+  function rebuild(){snapshot=Object.freeze(Array.from(peerMap.values()))}
+  function queue(kind,p){
+    ch[kind].push(p);
+    if(!chT)chT=setTimeout(function(){chT=0;var c={peers:snapshot,joined:ch.joined,left:ch.left,updated:ch.updated};ch={joined:[],left:[],updated:[]};listeners.slice().forEach(function(f){try{f(c)}catch(e){console.error(e)}})},16);
+  }
+  function setPeer(id,pr){
+    var had=peerMap.has(id);
+    var json=JSON.stringify(pr||{});
+    if(jm[id]===json&&had)return;jm[id]=json;
+    var p=mk(id,pr);
+    peerMap.set(id,p);rebuild();queue(had?'updated':'joined',p);
+  }
+  function dropPeer(id){var p=peerMap.get(id);if(!p||id===myId)return;delete jm[id];peerMap.delete(id);rebuild();queue('left',p)}
+  function raw(o){if(ws&&open)try{ws.send(JSON.stringify(o))}catch(e){}}
+  function flush(){flushT=0;if(!dirty)return;dirty=false;var p=pending;pending={};raw({t:'p',pr:p})}
+  function connect(){
+    var proto=location.protocol==='https:'?'wss:':'ws:';
+    var sock=new WebSocket(proto+'//'+location.host+'/ws?room='+encodeURIComponent(roomName)+'&id='+encodeURIComponent(myId));
+    ws=sock;
+    sock.onopen=function(){open=true;retry=0;pending=Object.assign({},myPr);dirty=true;flush();if(ready){ready(true);ready=null}};
+    sock.onmessage=function(ev){
+      var m;try{m=JSON.parse(ev.data)}catch(e){return}
+      if(m.t==='hi'){
+        var here=new Set([myId]);
+        (m.peers||[]).forEach(function(x){here.add(x.peer);if(x.peer!==myId)setPeer(x.peer,x.pr)});
+        Array.from(peerMap.keys()).forEach(function(id){if(!here.has(id))dropPeer(id)});
+      }else if(m.t==='p'){if(m.peer!==myId)setPeer(m.peer,m.pr)}
+      else if(m.t==='l'){dropPeer(m.peer)}
+      else if(m.t==='e'){
+        var hs=handlers[m.topic];if(!hs)return;
+        var msg=Object.freeze({peer:m.peer,by:null,isMe:m.peer===myId,sameTab:m.peer===myId,kind:'viewer',guest:false,topic:m.topic,data:m.data});
+        hs.slice().forEach(function(f){try{f(msg)}catch(e){console.error(e)}});
+      }
+    };
+    sock.onclose=function(){
+      if(ws!==sock)return;open=false;
+      Array.from(peerMap.keys()).forEach(function(id){dropPeer(id)});
+      if(ready&&retry>=6){ready(false);ready=null}
+      retry++;setTimeout(connect,Math.min(4000,500*retry));
+    };
+    sock.onerror=function(){try{sock.close()}catch(e){}};
+  }
+  var room={
+    emit:function(topic,data){if(open)raw({t:'e',topic:topic,data:data===undefined?null:data});return Promise.resolve()},
+    on:function(topic,fn){(handlers[topic]=handlers[topic]||[]).push(fn);return function(){var a=handlers[topic]||[],i=a.indexOf(fn);if(i>=0)a.splice(i,1)}},
+    presence:function(patch){
+      Object.keys(patch).forEach(function(k){if(patch[k]===null){delete myPr[k];pending[k]=null}else{myPr[k]=patch[k];pending[k]=patch[k]}});
+      dirty=true;if(!flushT)flushT=setTimeout(flush,33);
+      setPeer(myId,myPr);return Promise.resolve()},
+    peers:function(){return snapshot},
+    onPeers:function(fn){listeners.push(fn);setTimeout(function(){try{fn({peers:snapshot,joined:snapshot,left:[],updated:[]})}catch(e){console.error(e)}},0);return function(){var i=listeners.indexOf(fn);if(i>=0)listeners.splice(i,1)}}
+  };
+  setPeer(myId,{});
+  window.claude={use:function(name){
+    if(name!=='room')return Promise.resolve(null);
+    if(!ready&&!open){return new Promise(function(res){ready=res;connect();setTimeout(function(){if(ready){ready(false);ready=null}},120000)}).then(function(ok){return ok?room:null})}
+    return Promise.resolve(room);
+  }};
+})();
+
+</script>
+</head><body>
+<style>
+/* layout: full-screen canvas arena, HUD in corners, one centered tabbed menu. Single dark "deep water vault" look. */
+:root{color-scheme:dark;--bg:#081722;--panel:#102a3c;--raise:#17394f;--line:#2a566f;--fg:#eefaf7;--mute:#9dc0c9;--gold:#ffc83d;--mint:#4fe0b0;--red:#ff6b5e;--disp:Fredoka,system-ui,sans-serif;--body:Nunito,system-ui,sans-serif}
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font:500 14px/1.45 var(--body);overflow:hidden;user-select:none;-webkit-user-select:none}
+#wrap{position:relative;height:100%}
+#c{display:block;width:100%;height:100%;touch-action:none}
+.box{background:#102a3cde;border:1px solid var(--line);border-radius:14px;padding:8px 12px;position:absolute;font-variant-numeric:tabular-nums;pointer-events:none}
+#hud{left:max(16px,env(safe-area-inset-left,0px));top:56px;min-width:130px}
+#hud b{display:block;font:700 28px/1.1 var(--disp);color:var(--gold)}
+#next{font-size:12px;color:var(--mute)}
+#bar{height:5px;background:var(--bg);border-radius:3px;overflow:hidden;margin-top:3px}
+#bar i{display:block;height:100%;width:0;background:var(--mint)}
+#board{right:max(16px,env(safe-area-inset-right,0px));top:56px;width:150px;font-size:12px}
+#board div{display:flex;justify-content:space-between;gap:8px}
+#board span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#board .me{color:var(--mint);font-weight:800}
+#clock{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:2;white-space:nowrap;background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:5px 16px;font:500 14px var(--disp);font-variant-numeric:tabular-nums}
+#away,#toast{position:absolute;left:0;right:0;text-align:center;pointer-events:none;padding:0 16px;font:700 18px var(--disp);text-shadow:0 2px 6px #000}
+#away{top:178px;color:var(--gold)}
+#toast{top:208px;color:var(--mint)}
+button{font:700 15px var(--disp);border:0;border-radius:12px;padding:10px 16px;cursor:pointer;background:var(--gold);color:#231700;box-shadow:0 3px 0 #0006;touch-action:manipulation}
+button:active:not(:disabled){transform:translateY(2px);box-shadow:0 1px 0 #0006}
+button:focus-visible{outline:3px solid var(--mint);outline-offset:2px}
+button:disabled{opacity:.42;cursor:default}
+#boost{position:absolute;left:max(16px,env(safe-area-inset-left,0px));bottom:18px;width:88px;height:88px;border-radius:50%;background:#17394fe6;color:var(--fg);border:2px solid var(--mint);touch-action:none}
+#menu{position:absolute;inset:0;display:flex;background:#081722b0;padding:52px max(12px,env(safe-area-inset-right,0px)) 12px max(12px,env(safe-area-inset-left,0px));overflow:auto}
+#card{background:linear-gradient(#143348,var(--panel));border:1px solid var(--line);border-radius:22px;padding:18px;max-width:430px;width:100%;text-align:center;margin:auto;box-sizing:border-box;box-shadow:0 20px 60px #0008}
+h1{margin:0;font:700 36px/1.1 var(--disp);color:var(--gold)}
+h2{font:700 16px var(--disp);margin:14px 0 6px;text-align:left}
+p{margin:6px 0;color:var(--mute)}
+#vault{font:500 16px var(--disp);color:var(--mint)}
+#tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;background:var(--bg);padding:4px;border-radius:14px;margin:10px 0}
+#tabs button{background:none;box-shadow:none;color:var(--mute);padding:7px 0;font-size:14px}
+#tabs button[aria-pressed=true]{background:var(--raise);color:var(--gold)}
+.pick{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:8px 0}
+.pick button{background:var(--bg);color:var(--fg);border:2px solid var(--line);padding:7px 12px;font-size:13px}
+.pick button[aria-pressed=true]{border-color:var(--gold);color:var(--gold);background:var(--raise)}
+#play{width:100%;font-size:20px;padding:13px;margin-top:6px;background:var(--mint);color:#04231a}
+.item{display:flex;gap:10px;align-items:center;justify-content:space-between;text-align:left;border-top:1px solid var(--line);padding:9px 0}
+.item span{display:block;color:var(--mute);font-size:12px}
+.item button{white-space:nowrap;font-size:13px;padding:7px 12px}
+#preview{width:100%;height:110px;background:var(--bg);border-radius:14px;display:block}
+.dot{width:38px;height:38px;padding:0!important;border-radius:50%!important;font-size:11px!important}
+#reel{font:700 46px var(--disp);color:var(--gold);background:var(--bg);border-radius:14px;padding:14px;margin:8px 0}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+td{border-top:1px solid var(--line);padding:4px;text-align:left}td:last-child{text-align:right}
+small{color:var(--mute)}
+#nick{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:8px 12px;font:600 15px var(--body);width:60%;text-align:center;user-select:text;-webkit-user-select:text}
+#nick:focus-visible{outline:3px solid var(--mint);outline-offset:2px}
+#net{min-height:1.4em;font-size:13px}
+@media(max-width:520px){#board{width:116px}#board div:nth-child(n+4):not(.me){display:none}}
+</style>
+<div id="wrap">
+<canvas id="c" aria-label="Snake arena"></canvas>
+<div class="box" id="hud">Carrying<b id="carry">0</b><div>Vault: <span id="bank">0</span></div><div id="next"></div><div id="bar"><i></i></div></div>
+<div id="away" role="status"></div>
+<div id="toast" role="status"></div>
+<div id="clock"></div>
+<div class="box" id="board"></div>
+<button id="boost" hidden>Boost</button>
+<div id="menu"><div id="card">
+<h1 id="title">Coil Vault</h1>
+<p id="vault" aria-live="polite"></p>
+<div id="tabs"><button data-tab="home" aria-pressed="true">Play</button><button data-tab="shop" aria-pressed="false">Shop</button><button data-tab="style" aria-pressed="false">Style</button><button data-tab="farm" aria-pressed="false">Farm</button><button data-tab="spin" aria-pressed="false">Spin</button></div>
+<div id="home">
+<p id="msg">Eat orbs, then leave the red circle and survive outside for 7 seconds to cash out.</p>
+<div class="pick" id="where"></div>
+<p id="whereinfo"></p>
+<div class="pick" id="modes"></div>
+<p id="modeinfo"></p>
+<div class="pick" id="stakes"></div>
+<p id="stakeinfo"></p>
+<p id="net" role="status"></p>
+<input id="nick" maxlength="12" placeholder="Nickname" aria-label="Nickname" autocomplete="off">
+<button id="play">Play</button>
+<p><small>Move with mouse, finger, WASD or arrow keys. Hold Space to boost.<br>Points are pretend, with no real money. Computer snakes fill the arena, and friends you share this page with can join your match.</small></p>
+</div>
+<div id="shop" hidden></div>
+<div id="style" hidden></div>
+<div id="farm" hidden></div>
+<div id="spin" hidden></div>
+</div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+let R=2200;const R_BIG=2200,R_ARENA=1000,ARENA_MAX=7,SP=7,ROUND=600000,TAU=Math.PI*2;
+const NAMES=['Noodle','Ziggy','Pickle','Mamba Jo','Twist','Biscuit','Fang','Loopy','Sprout','Rattles','Mochi','Viper Vee','Pretzel','Slinky','Nacho','Zig Zag','Pepper','Bamboo','Comet','Gumbo','Kiwi','Dash','Waffles','Sizzle','Banjo','Jellybean','Nimbus','Toffee','Rocket','Pudding','Cobra Kit','Squiggle','Marble','Taco','Pixel','Ginger','Bolt','Olive','Jinx','Sunny'];
+const MODES={
+ easy:{label:'Easy',bots:15,speed:.86,mult:1,hunt:.2,info:'15 slower snakes. Cash outs pay 1x.'},
+ hard:{label:'Hard',bots:25,speed:1,mult:2,hunt:.5,info:'25 snakes and many hunters. Cash outs pay 2x.'},
+ extreme:{label:'Extreme',bots:38,speed:1.05,mult:3,hunt:1,info:'38 snakes, and they all come after you. Cash outs pay 3x.'}};
+const GOALS=[[1000,200],[5000,1500],[10000,4000],[25000,12000],[50000,30000]];
+const STAKES=[0,100,500,1000,5000,10000];
+const COLORS=[['#4fe0b0',0],['#ff7a9c',0],['#6fb7ff',0],['#c99bff',0],['#ff9b42',150],['#f4f4f4',250],['#ff4d4d',250],['#b6ff3c',400],['#2b2b3d',800],['#ffd23f',1500]];
+const PATTERNS={plain:['Plain',0],stripes:['Stripes',200],dots:['Spots',300],bands:['Candy bands',600],rainbow:['Rainbow',2500]};
+const HATS={none:['No hat',0],cap:['Cap',150],party:['Party hat',300],phones:['Headphones',500],horns:['Horns',800],tophat:['Top hat',1200],halo:['Halo',3000],crown:['Crown',10000]};
+const ITEMS={
+ start:{name:'Head start',desc:'+10 size when you join. Not paid out.',max:6,cost:60},
+ magnet:{name:'Orb magnet',desc:'Reach orbs a little farther away.',max:5,cost:80},
+ boost:{name:'Efficient boost',desc:'Boost drains 6% slower per level.',max:4,cost:100},
+ plot:{name:'Orb plot',desc:'Each plot grows 2 points a minute.',max:8,cost:50},
+ soil:{name:'Rich soil',desc:'All plots grow 50% faster per level.',max:5,cost:150}};
+const PRESTIGE=50000;
+let save={bank:0,mode:'easy',start:0,magnet:0,boost:0,plot:0,soil:0,stored:0,at:Date.now(),color:0,pattern:'plain',hat:'none',owned:[],prestige:0,stake:0,best:0};
+try{const v=JSON.parse(localStorage.getItem('coilSave'));if(v)Object.assign(save,v);else save.bank=+localStorage.getItem('coilBank')||0}catch(e){}
+if(!MODES[save.mode])save.mode='easy';
+const persist=()=>{try{localStorage.setItem('coilSave',JSON.stringify(save))}catch(e){}};
+const fmt=n=>Math.floor(n).toLocaleString('en-US');
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const turnTo=(from,to)=>Math.atan2(Math.sin(to-from),Math.cos(to-from));
+
+let W,H,snakes=[],orbs=[],crates=[],me=null,playing=false,aim=0,boosting=false,hold=0,cam={x:0,y:0,z:1};
+let endsAt=0,roundMode='easy',nextCrate=0,deadUntil=0,toastUntil=0,confirmPrestige=0;
+save.nick=save.nick||'';
+let arena=true;try{arena=localStorage.getItem('coilArena')!=='0'}catch(e){}
+const NAT=()=>R<2000?280:900,botCount=()=>arena?0:MODES[roundMode].bots;
+const clean=t=>String(t==null?'':t).replace(/[^\p{L}\p{N} _\-]/gu,'').slice(0,12)||'Player';
+/* ---- multiplayer: one player's browser hosts the match, the others mirror it ---- */
+let room=null,roomState='pending',myPeer='me',isHost=true,broadcast=false,canSend=false,roomAt=0,lastSnap=0,hostPeer='',wPrestige=0;
+let playSeq=0,seen=false,waitAt=0,goneAt=0,peerN=1,fid=0,ep=1,oid=0,idc=0,pendNew=[],pendGone=[],snapT=0,ofT=0,ofB=0,snapN=0,pendStake=0,lastCrates=0;
+const T0=Date.now(),done={},fates=new Set(),NOW=()=>performance.now();
+const send=(t,d)=>{if(!room)return;try{room.emit(t,d).catch(()=>{})}catch(e){}};
+const upOf=a=>Array.isArray(a)?[Math.min(6,Math.max(0,a[0]|0)),Math.min(5,Math.max(0,a[1]|0)),Math.min(4,Math.max(0,a[2]|0))]:[0,0,0];
+const PKEYS=Object.keys(PATTERNS),HKEYS=Object.keys(HATS),has=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+
+/* ---------- spatial grids ---------- */
+const CELL=60,key=(x,y)=>(Math.floor(x/CELL)+500)*1000+Math.floor(y/CELL)+500;
+let bodyGrid=new Map(),orbGrid=new Map();
+function put(m,x,y,v){const k=key(x,y);let a=m.get(k);if(!a)m.set(k,a=[]);a.push(v)}
+function near(m,x,y,r,fn){for(let i=Math.floor((x-r)/CELL);i<=Math.floor((x+r)/CELL);i++)for(let j=Math.floor((y-r)/CELL);j<=Math.floor((y+r)/CELL);j++){const a=m.get((i+500)*1000+j+500);if(a)for(const v of a)if(fn(v))return true}return false}
+function buildBodies(){bodyGrid=new Map();for(const s of snakes){const r=radius(s);for(let i=0;i<s.body.length;i+=2){const p=s.body[i];put(bodyGrid,p.x,p.y,{x:p.x,y:p.y,r,s})}}}
+
+/* ---------- snakes and orbs ---------- */
+const radius=s=>9+Math.min(7,Math.log10(1+s.score/25)*2.8);
+const segs=s=>Math.min(1100,Math.floor(16+Math.min(s.score,2000)/4+Math.sqrt(Math.max(0,s.score-2000))*3));
+const spot=()=>{const a=rnd(0,TAU),r=Math.sqrt(Math.random())*(R-250);return{x:Math.cos(a)*r,y:Math.sin(a)*r}};
+const orb=(x,y,v=1,extra)=>{const id=++oid;return Object.assign({id,x:Math.round(x),y:Math.round(y),v,h:(id*47)%360},extra)};
+function addOrb(x,y,v=1,extra){const o=orb(x,y,v,extra);orbs.push(o);pendNew.push([o.id,o.x,o.y,o.v,(o.nat?1:0)|(o.loot?2:0)]);return o}
+function safeSpot(minHead){let best=spot(),far=-1;for(let i=0;i<30;i++){const p=spot();let d=1e9;for(const s of snakes){d=Math.min(d,Math.hypot(s.x-p.x,s.y-p.y));for(let k=0;k<s.body.length;k+=12)d=Math.min(d,Math.hypot(s.body[k].x-p.x,s.body[k].y-p.y))}if(d>far){far=d;best=p}if(d>minHead)break}return best}
+function lay(s){s.body=Array.from({length:segs(s)},(_,i)=>({x:s.x-Math.cos(s.a)*i*SP,y:s.y-Math.sin(s.a)*i*SP}))}
+function make(name,color,bot){
+  const p=safeSpot(bot?600:800),a=Math.atan2(-p.y,-p.x)+rnd(-1,1);
+  let score=10;
+  if(bot){const k=Math.random();score=Math.floor(k<.72?rnd(20,250):k<.95?rnd(250,900):rnd(900,2500))+400*save.prestige}
+  const s={id:++idc,owner:'',hold:0,up:[0,0,0],side:1,name,color,bot,x:p.x,y:p.y,a,t:a,score,safe:2.5,hunter:bot&&Math.random()<MODES[roundMode].hunt,think:Math.random()*.08,boost:false,drain:0,pattern:'plain',hat:'none',};s.side=Math.random()<.5?-1:1;
+  if(bot&&Math.random()<.2)s.hat=['cap','party','horns','tophat','phones'][Math.random()*5|0];
+  if(bot&&Math.random()<.3)s.pattern=['stripes','dots','bands'][Math.random()*3|0];
+  lay(s);return s;
+}
+function addBot(){const n=NAMES.filter(n=>!snakes.some(s=>s.name===n));snakes.push(make(n[Math.random()*n.length|0]||'Noodle II',`hsl(${rnd(0,360)|0},75%,62%)`,true))}
+function reset(){
+  for(const s of snakes)if(s.owner)fate(s.owner,'time',Math.floor(cashValue(s)/2));
+  ep++;endsAt=Date.now()+ROUND;nextCrate=Date.now()+60000;roundMode=save.mode;R=arena?R_ARENA:R_BIG;me=null;playing=false;snakes=[];orbs=[];crates=[];pendNew=[];pendGone=[];
+  for(let i=0;i<NAT();i++){const p=spot();addOrb(p.x,p.y,1,{nat:1})}
+  for(let i=0;i<botCount();i++)addBot();
+}
+/* split a total into many small orbs; the values add up exactly to the total */
+function scatter(total,count,place){
+  total=Math.floor(total);if(total<1)return;
+  const n=Math.max(1,Math.min(total,count)),base=Math.floor(total/n),extra=total-base*n;
+  for(let i=0;i<n;i++){const p=place(i,n);addOrb(p.x+rnd(-14,14),p.y+rnd(-14,14),base+(i<extra?1:0),{loot:1})}
+}
+function drop(s){scatter(s.score,Math.min(450,Math.max(14,Math.round(s.score/3))),(i,n)=>s.body[Math.floor(i/n*s.body.length)])}
+
+/* ---------- computer players ---------- */
+/* walk the turn the snake would really make and report how far it gets before hitting something */
+function clearance(s,target,limit,v){
+  let x=s.x,y=s.y,a=s.a;const dt=.07,r=radius(s);
+  for(let step=1;step<=14;step++){
+    a+=clamp(turnTo(a,target),-5*dt,5*dt);x+=Math.cos(a)*v*dt;y+=Math.sin(a)*v*dt;
+    if(Math.hypot(x,y)>limit&&Math.hypot(x,y)>Math.hypot(s.x,s.y))return step-1;
+    if(near(bodyGrid,x,y,r+26,q=>q.s!==s&&Math.hypot(q.x-x,q.y-y)<q.r+r+8))return step-1;
+    if(step<7)for(const o of s.threats){const px=o.x+Math.cos(o.a)*240*step*dt,py=o.y+Math.sin(o.a)*240*step*dt;if(Math.hypot(px-x,py-y)<r+radius(o)+14)return step-1}
+  }
+  return 14;
+}
+function steerBot(s,dt){
+  s.think-=dt;if(s.think>0)return;s.think=Math.max(.045,.08-.007*save.prestige);s.boost=false;
+  let limit=R-40,want=s.a,goal=null,bestVal=0;
+  s.threats=snakes.filter(o=>o!==s&&Math.abs(o.x-s.x)<260&&Math.abs(o.y-s.y)<260);
+  near(orbGrid,s.x,s.y,260,o=>{const d=Math.hypot(o.x-s.x,o.y-s.y),val=o.v/(d+60);if(val>bestVal&&Math.hypot(o.x,o.y)<R-60){bestVal=val;goal=o}});
+  for(const c of crates)if(Math.hypot(c.x-s.x,c.y-s.y)<1100)goal=c;
+  if(!goal){if(!s.roam||Math.hypot(s.roam.x-s.x,s.roam.y-s.y)<150)s.roam=spot();goal=s.roam}
+  want=Math.atan2(goal.y-s.y,goal.x-s.x);
+  if(s.hunter){
+    const all=roundMode==='extreme';let prey=null,pd=750;
+    if(all){let bd=1e9;for(const o of snakes)if(o.owner&&o.safe<=0){const d=Math.hypot(o.x-s.x,o.y-s.y);if(d<bd){bd=d;prey=o}}if(prey)pd=bd}
+    else if(!all)for(const o of snakes)if(o!==s){const d=Math.hypot(o.x-s.x,o.y-s.y)*(o.owner?.7:1);if(d<pd){pd=d;prey=o}}
+    if(prey){const lead=Math.min(220,pd*.6)+40;
+      want=Math.atan2(prey.y+Math.sin(prey.a)*lead-s.y,prey.x+Math.cos(prey.a)*lead-s.x);
+      s.boost=pd<320&&s.score>80;if(Math.hypot(prey.x,prey.y)>R-80)limit=R+350}
+  }
+  const v=(s.boost?400:240)*MODES[roundMode].speed;
+  let best=want,top=-1e9;
+  for(const off of[0,.3,-.3,.7,-.7,1.2,-1.2,1.9,-1.9,2.7,-2.7]){
+    const t=off===0?want:s.a+off*s.side,c=clearance(s,t,limit,v);
+    const sc=c*10-Math.abs(turnTo(want,t))*3-(c<7?60:0);
+    if(sc>top){top=sc;best=t}
+    if(off===0&&c===14)break;
+  }
+  if(top<80)s.boost=false;
+  s.t=best;
+}
+
+/* ---------- player ---------- */
+const startBonus=()=>save.start*10+500*save.prestige;
+const myName=()=>clean(save.nick);
+const myInfo=()=>({nm:myName(),ci:save.color,pat:save.pattern,hat:save.hat,up:[save.start,save.magnet,save.boost],free:startBonus()});
+/* points that count as yours: head start size is never paid, and the 30% stake bonus unlocks after you earn that much */
+function cashValue(s){
+  let v=s.score-s.free;
+  if(s.stake&&!s.unlocked)v-=s.stake*.3;
+  return Math.max(0,Math.floor(v));
+}
+function cashPay(s){const v=cashValue(s),m=MODES[roundMode].mult;return Math.min(v,s.stake)+Math.max(0,v-s.stake)*m}
+function toast(t,secs=3){$('toast').textContent=t;toastUntil=Date.now()+secs*1000}
+function spawnFor(owner,o){
+  const m=make(o.nm,COLORS[o.ci][0],false);
+  m.owner=owner;m.ci=o.ci;m.pattern=o.pat;m.hat=o.hat;m.up=o.up;
+  m.stake=o.stake;m.free=o.free;m.score=10+m.free+Math.round(o.stake*1.3);m.begin=m.score;m.unlocked=!o.stake;
+  m.goals=GOALS.filter(x=>x[0]<=m.score).map(x=>x[0]);m.safe=3;
+  lay(m);snakes.unshift(m);return m;
+}
+function join(){
+  if(Date.now()<deadUntil||playing)return;
+  if(isHost&&arena&&snakes.filter(s=>s.owner).length>=ARENA_MAX){end('Arena full',`All ${ARENA_MAX} spots are taken. Try again in a moment.`);return}
+  const stake=save.stake<=save.bank?save.stake:0;
+  if(isHost){
+    if(Date.now()>=endsAt||save.mode!==roundMode)reset();
+    save.bank-=stake;me=spawnFor(myPeer,{...myInfo(),stake});aim=me.a;seen=true;
+  }else{
+    pendStake=stake;seen=false;waitAt=NOW();goneAt=0;
+    if(room)room.presence({play:++playSeq,sk:stake,fr:startBonus()}).catch(()=>{});
+  }
+  playing=true;hold=0;held.clear();
+  $('menu').hidden=true;$('boost').hidden=false;$('toast').textContent='';document.activeElement.blur();persist();board();
+}
+function end(title,msg){
+  seen=false;tab('home');playing=false;boosting=false;hold=0;held.clear();$('away').textContent='';$('toast').textContent='';
+  $('title').textContent=title;$('msg').textContent=msg;$('menu').hidden=false;$('boost').hidden=true;menus();
+}
+/* things the host tells one player: crash, cash out, goals, messages */
+function handleFate(k,n,txt){
+  if(k==='full'){if(playing){pendStake=0;end('Arena full',`All ${ARENA_MAX} spots are taken. Try again in a moment.`)}return}
+  if(k==='goal'){save.bank+=n;persist();toast(txt,4);return}
+  if(k==='toast'){toast(txt);return}
+  if(k==='cash'){save.bank+=n;save.best=Math.max(save.best,n);persist();if(playing)end('Cashed out',`You saved ${fmt(n)} points. Your vault now holds ${fmt(save.bank)}.`);return}
+  if(k==='time'){save.bank+=n;persist();if(playing)end('Server closed',`Time ran out, so you kept half: ${fmt(n)} points. A new server has started.`);return}
+  if(k==='crash'&&playing){deadUntil=Date.now()+3000;end('You crashed',`You lost the ${fmt(n)} points you were carrying.`)}
+}
+function fate(owner,k,n,txt=''){
+  if(owner===myPeer){handleFate(k,n,txt);return}
+  if(!broadcast)return;
+  const f=`${T0}-${++fid}`,max=k==='toast'?1:3;let tries=0;
+  const go=()=>{send('fate',{to:owner,k,n,t:txt,f});if(++tries<max)setTimeout(go,tries*450)};go();
+}
+/* when your coil surrounds another snake's head, the loop slowly tightens */
+function squeeze(m,dt){
+  m.coiling=false;
+  for(const o of snakes){
+    if(o===m||Math.hypot(o.x-m.x,o.y-m.y)>420)continue;
+    let sum=0,prev=null,count=0;
+    for(let i=0;i<m.body.length&&i<420;i+=4){const p=m.body[i];if(Math.hypot(p.x-o.x,p.y-o.y)>420)break;const a=Math.atan2(p.y-o.y,p.x-o.x);if(prev!==null)sum+=turnTo(prev,a);prev=a;count=i;if(Math.abs(sum)>5.3)break}
+    if(Math.abs(sum)<5.3)continue;
+    m.coiling=true;const keep=radius(m)+radius(o)+34;
+    for(let i=0;i<=count+40&&i<m.body.length;i++){const p=m.body[i],dx=o.x-p.x,dy=o.y-p.y,d=Math.hypot(dx,dy);
+      if(d>keep){const step=Math.min(22*dt,d-keep);p.x+=dx/d*step;p.y+=dy/d*step}}
+    m.x=m.body[0].x;m.y=m.body[0].y;break;
+  }
+}
+
+/* ---------- world step (host) ---------- */
+const spd=s=>(s.boost?400:240)*(s.bot?MODES[roundMode].speed*(1+.025*Math.min(6,isHost?save.prestige:wPrestige)):1);
+function readPeers(){
+  if(!room)return;
+  for(const p of room.peers()){
+    if(p.sameTab||p.kind!=='viewer'||!p.presence||p.presence.ar!==1)continue;
+    const pr=p.presence;let s=snakes.find(x=>x.owner===p.peer);
+    if(s){const a=+pr.a;if(Number.isFinite(a))s.t=a;s.boost=!!pr.b&&s.score>10;s.up=upOf(pr.up)}
+    else if((+pr.play||0)>(done[p.peer]||0)){
+      done[p.peer]=+pr.play;
+      if(snakes.filter(x=>x.owner).length>=ARENA_MAX){fate(p.peer,'full',0);continue}
+      spawnFor(p.peer,{nm:clean(pr.nm),ci:clamp(+pr.ci|0,0,COLORS.length-1),pat:has(PATTERNS,pr.pat)?pr.pat:'plain',hat:has(HATS,pr.hat)?pr.hat:'none',up:upOf(pr.up),stake:STAKES.includes(+pr.sk)?+pr.sk:0,free:clamp(+pr.fr|0,0,20000)});
+    }
+  }
+}
+function update(dt){
+  orbGrid=new Map();for(const o of orbs)put(orbGrid,o.x,o.y,o);
+  buildBodies();
+  if(playing&&me){steerKeys();me.t=aim;me.boost=boosting&&me.score>10}
+  for(const s of snakes)if(s.owner)squeeze(s,dt);
+  const now=performance.now();
+  for(const s of snakes){
+    if(s.bot)steerBot(s,dt);
+    s.a+=clamp(turnTo(s.a,s.t),-5*dt,5*dt);
+    const v=spd(s);
+    s.x+=Math.cos(s.a)*v*dt;s.y+=Math.sin(s.a)*v*dt;s.safe-=dt;
+    const out=Math.hypot(s.x,s.y),lim=R+600;if(out>lim){s.x*=lim/out;s.y*=lim/out}
+    if(s.owner)s.hold=out>R?s.hold+dt:0;
+    s.body[0]={x:s.x,y:s.y};
+    for(let i=1;i<s.body.length;i++){const p=s.body[i-1],q=s.body[i],dx=q.x-p.x,dy=q.y-p.y,l=Math.sqrt(dx*dx+dy*dy);if(l>SP){q.x=p.x+dx*SP/l;q.y=p.y+dy*SP/l}}
+    if(s.boost&&s.score>10){
+      s.drain+=dt*Math.max(6,Math.min(40,s.score*.006))*(1-.06*s.up[2]);
+      const n=Math.min(Math.floor(s.drain),Math.floor(s.score-10));
+      if(n>0){s.drain-=n;s.score-=n;const t=s.body[s.body.length-1];addOrb(t.x+rnd(-6,6),t.y+rnd(-6,6),n,{loot:1,by:s,until:now+1500,c:s.color})}
+    }
+    const want=segs(s);
+    while(s.body.length<want)s.body.push({...s.body[s.body.length-1]});
+    s.body.length=want;
+    const reach=radius(s)+14+s.up[1]*5;
+    near(orbGrid,s.x,s.y,reach,o=>{if(!o.gone&&!(o.by===s&&now<o.until)&&Math.abs(o.x-s.x)<reach&&Math.abs(o.y-s.y)<reach){o.gone=true;s.score+=o.v}});
+    for(let i=crates.length-1;i>=0;i--){const c=crates[i];if(Math.hypot(c.x-s.x,c.y-s.y)<radius(s)+26){crates.splice(i,1);
+      scatter(3000,150,()=>{const a=rnd(0,TAU),d=rnd(20,130);return{x:c.x+Math.cos(a)*d,y:c.y+Math.sin(a)*d}});
+      if(s.owner)fate(s.owner,'toast',0,'Crate opened! 3,000 points spilled out')}}
+  }
+  for(const o of orbs)if(o.gone)pendGone.push(o.id);
+  orbs=orbs.filter(o=>!o.gone);
+  buildBodies();
+  const dead=snakes.filter(s=>{if(s.safe>0)return false;const r=radius(s);return near(bodyGrid,s.x,s.y,r+20,q=>q.s!==s&&Math.hypot(q.x-s.x,q.y-s.y)<q.r+r*.5)});
+  for(const s of dead){
+    if(s.owner){const lost=Math.floor(s.score);drop(s);snakes.splice(snakes.indexOf(s),1);fate(s.owner,'crash',lost)}
+    else if(s.bot){drop(s);snakes.splice(snakes.indexOf(s),1);addBot()}
+  }
+  for(const s of snakes.filter(s=>s.owner)){
+    if(!s.unlocked&&s.score-s.begin>=s.stake*.3){s.unlocked=true;fate(s.owner,'toast',0,'Stake bonus unlocked')}
+    for(const[at,prize]of GOALS)if(s.score>=at&&!s.goals.includes(at)){s.goals.push(at);fate(s.owner,'goal',prize,`Reached ${fmt(at)}! +${fmt(prize)} to your vault`)}
+    if(s.hold>=7){const n=cashPay(s);snakes.splice(snakes.indexOf(s),1);fate(s.owner,'cash',n)}
+  }
+  let natural=0;for(const o of orbs)if(o.nat)natural++;
+  while(natural++<NAT()){const p=spot();addOrb(p.x,p.y,1,{nat:1})}
+  if(orbs.length>6000)for(const o of orbs.splice(0,orbs.length-6000))pendGone.push(o.id);
+}
+const snapshot=full=>({ep,R,pr:save.prestige,r:Math.max(0,endsAt-Date.now()),m:roundMode,cr:crates.map(c=>[Math.round(c.x),Math.round(c.y)]),
+  k:snakes.map(s=>[s.id,Math.round(s.x),Math.round(s.y),Math.round(s.a*100)/100,Math.floor(s.score),(s.boost?1:0)|(s.bot?2:0)|(s.unlocked?4:0)|(s.coiling?8:0),full?s.name:'',
+    s.bot?(parseInt(s.color.slice(4))||0):(s.ci|0),s.owner||'',Math.round((s.hold||0)*10)/10,s.free|0,s.stake|0,s.goals?s.goals.length:0,PKEYS.indexOf(s.pattern)*10+HKEYS.indexOf(s.hat)])});
+function hostSend(dt){
+  if(!broadcast){pendNew=[];pendGone=[];return}
+  snapT+=dt;ofT+=dt;
+  if(snapT>=.1){snapT=0;send('snap',snapshot(snapN++%10===0));
+    while(pendGone.length||pendNew.length)send('od',{e:pendGone.splice(0,150),n:pendNew.splice(0,100)})}
+  if(ofT>=.2){ofT=0;const B=Math.max(10,Math.ceil(orbs.length/110)),b=ofB++%B;
+    send('of',{ep,b,k:B,o:orbs.filter(o=>o.id%B===b).slice(0,160).map(o=>[o.id,o.x,o.y,o.v,(o.nat?1:0)|(o.loot?2:0)])})}
+}
+/* ---------- world step (followers): draw what the host says, moving snakes smoothly between updates ---------- */
+const mkOrb=k=>({id:k[0],x:+k[1]||0,y:+k[2]||0,v:+k[3]||1,h:(k[0]*47)%360,nat:!!((+k[4]||0)&1),loot:!!((+k[4]||0)&2)});
+function applySnap(d){
+  if(d.ep!==ep){ep=d.ep;orbs=[]}
+  R=clamp(+d.R||R_BIG,800,3200);roundMode=has(MODES,d.m)?d.m:roundMode;wPrestige=+d.pr||0;endsAt=Date.now()+(+d.r||0);
+  if(Array.isArray(d.cr)){const had=crates.length;crates=d.cr.map(c=>({x:+c[0]||0,y:+c[1]||0}));if(crates.length>had&&playing)toast('A crate landed. Check the map')}
+  const byId=new Map(snakes.map(s=>[s.id,s])),keep=new Set(),t=NOW();
+  for(const k of d.k){
+    if(!Array.isArray(k))continue;
+    const[id,x,y,a,score,fl,name,c,owner,h,free,stake,gn,pk]=k;
+    if(![id,x,y,a,score].every(Number.isFinite))continue;
+    keep.add(id);let s=byId.get(id);
+    if(!s){s={id,x,y,a,t:a,body:[],safe:0,boost:false,hunter:false,goal:0,think:0,drain:0,up:[0,0,0],hold:0,side:1,score,name:'Snake',pattern:'plain',hat:'none'};
+      for(let i=0;i<segs(s);i++)s.body.push({x:x-Math.cos(a)*i*SP,y:y-Math.sin(a)*i*SP});snakes.push(s)}
+    s.bot=!!(fl&2);s.owner=typeof owner==='string'?owner:'';if(name)s.name=clean(name);
+    if(s.bot){s.color=`hsl(${(+c||0)%360},75%,62%)`}else{s.ci=clamp(+c|0,0,COLORS.length-1);s.color=COLORS[s.ci][0]}
+    const pi=Math.floor((+pk||0)/10),hi=(+pk||0)%10;s.pattern=PKEYS[pi]||'plain';s.hat=HKEYS[hi]||'none';
+    s.score=score;s.hold=+h||0;s.free=+free||0;s.stake=+stake||0;s.unlocked=!!(fl&4);s.coiling=!!(fl&8);
+    s.goals=GOALS.slice(0,clamp(+gn|0,0,GOALS.length)).map(x=>x[0]);s.begin=10+s.free+Math.round(s.stake*1.3);
+    s.tx=x;s.ty=y;s.ta=a;s.tt=t;
+    if(s.owner===myPeer){if(Math.hypot(s.x-x,s.y-y)>140){s.x=x;s.y=y}}else s.boost=!!(fl&1);
+  }
+  snakes=snakes.filter(s=>keep.has(s.id));
+}
+function chain(s){
+  s.body[0]={x:s.x,y:s.y};
+  const want=segs(s);while(s.body.length<want)s.body.push({...s.body[s.body.length-1]});s.body.length=want;
+  for(let i=1;i<s.body.length;i++){const p=s.body[i-1],q=s.body[i],dx=q.x-p.x,dy=q.y-p.y,l=Math.sqrt(dx*dx+dy*dy);if(l>SP){q.x=p.x+dx*SP/l;q.y=p.y+dy*SP/l}}
+}
+function mirror(dt){
+  const now=NOW();
+  if(playing)steerKeys();
+  for(const s of snakes){
+    if(s.tx===undefined)continue;
+    const mine=s===me;
+    if(mine){s.t=aim;s.boost=boosting&&s.score>10;s.a+=clamp(turnTo(s.a,s.t),-5*dt,5*dt)}else s.a=s.ta;
+    const v=spd(s);
+    if(mine){s.x+=Math.cos(s.a)*v*dt;s.y+=Math.sin(s.a)*v*dt}
+    const age=Math.min(.35,(now-s.tt)/1000),ex=s.tx+Math.cos(s.ta)*v*age,ey=s.ty+Math.sin(s.ta)*v*age,k=1-Math.exp(-dt*(mine?4:14));
+    s.x+=(ex-s.x)*k;s.y+=(ey-s.y)*k;chain(s);
+  }
+}
+/* ---------- who hosts ---------- */
+const keyLess=(a0,ap,b0,bp)=>a0!==b0?a0<b0:ap<bp;
+function switchToFollower(){
+  if(playing&&me){const n=cashPay(me);save.bank+=n;persist();
+    end("Joined a friend's match",`Your solo run ended and ${fmt(n)} points went to your vault. Press Rejoin to play with your friends.`)}
+  isHost=false;broadcast=false;snakes=[];orbs=[];crates=[];ep=-1;
+}
+function becomeHost(bc){
+  isHost=true;broadcast=!!(bc&&canSend&&room);
+  let mo=0,ms=0;for(const o of orbs)if(o.id>mo)mo=o.id;for(const s of snakes)if(s.id>ms)ms=s.id;oid=Math.max(oid,mo);idc=Math.max(idc,ms);
+  const ps=room?room.peers():[];
+  if(ps.length){const here=new Set(ps.map(p=>p.peer));snakes=snakes.filter(s=>!s.owner||here.has(s.owner));for(const p of ps)done[p.peer]=+(p.presence&&p.presence.play)||0}
+  for(const s of snakes){s.hunter=!!s.bot&&Math.random()<MODES[roundMode].hunt;s.safe=0;s.think=0;s.drain=0;if(!s.up)s.up=[0,0,0];if(s.owner&&!s.goals)s.goals=[]}
+  nextCrate=Date.now()+60000;
+  if(!snakes.length||!endsAt)reset();
+  menus();
+}
+function evalRole(){
+  if(!room||!arena){isHost=true;broadcast=false;return}
+  if(NOW()-roomAt<3000)return;
+  if(NOW()-lastSnap<2500)return;
+  const cands=room.peers().filter(p=>p.kind==='viewer'&&p.presence&&p.presence.cand===1&&p.presence.ar===1).sort((a,b)=>keyLess(+a.presence.t0||0,a.peer,+b.presence.t0||0,b.peer)?-1:1);
+  if(!cands.length){if(!isHost)becomeHost(false);return}
+  if(cands[0].sameTab){if(!isHost)becomeHost(true);else if(!broadcast&&canSend){broadcast=true;menus()}}
+}
+function onSnap(m){
+  const d=m.data;if(!d)return;
+  if(m.isMe){if(d.hello&&m.sameTab&&!canSend){canSend=true;syncPres()}return}
+  if(!arena||d.hello||!Array.isArray(d.k))return;
+  if(broadcast){const o=room.peers().find(p=>p.peer===m.peer);if(o&&o.presence&&keyLess(T0,myPeer,+o.presence.t0||0,m.peer))return}
+  if(isHost){switchToFollower();menus()}
+  hostPeer=m.peer;lastSnap=NOW();applySnap(d);
+}
+function onOd(m){
+  if(!arena||isHost||m.peer!==hostPeer)return;const d=m.data||{};
+  if(Array.isArray(d.e)&&d.e.length){const gone=new Set(d.e);orbs=orbs.filter(o=>!gone.has(o.id))}
+  if(Array.isArray(d.n)){const have=new Set(orbs.map(o=>o.id));for(const k of d.n)if(Array.isArray(k)&&Number.isFinite(k[0])&&!have.has(k[0]))orbs.push(mkOrb(k))}
+}
+function onOf(m){
+  if(!arena||isHost||m.peer!==hostPeer)return;const d=m.data;if(!d||!Array.isArray(d.o))return;
+  if(d.ep!==ep){ep=d.ep;orbs=[]}
+  const B=d.k|0,b=d.b|0;if(B<1)return;
+  orbs=orbs.filter(o=>o.id%B!==b);for(const k of d.o)if(Array.isArray(k)&&Number.isFinite(k[0]))orbs.push(mkOrb(k));
+}
+function onFate(m){
+  if(!arena)return;const d=m.data;if(!d||d.to!==myPeer||m.peer!==hostPeer||fates.has(d.f))return;
+  fates.add(d.f);handleFate(String(d.k),clamp(+d.n||0,0,1e9),String(d.t||'').slice(0,80));
+}
+function onPeersChange(ch){
+  const mp=ch.peers.find(p=>p.isMe&&p.sameTab);
+  if(mp&&mp.peer!==myPeer){for(const s of snakes)if(s.owner===myPeer)s.owner=mp.peer;myPeer=mp.peer}
+  peerN=ch.peers.filter(p=>p.kind==='viewer'&&p.presence&&p.presence.ar===1).length;
+  if(isHost)for(const p of ch.left){const s=snakes.find(x=>x.owner===p.peer);if(s){drop(s);snakes.splice(snakes.indexOf(s),1)}}
+  else if(ch.left.some(p=>p.peer===hostPeer))lastSnap=0;
+}
+let lastPres='';
+function syncPres(){if(!room)return;const o={t0:T0,ar:arena?1:0,cand:canSend?1:0,ci:save.color,nm:myName(),pat:save.pattern,hat:save.hat,up:[save.start,save.magnet,save.boost],fr:startBonus()};const j=JSON.stringify(o);if(j===lastPres)return;lastPres=j;room.presence(o).catch(()=>{})}
+function setPlay(a){
+  if(a===arena||playing)return;
+  arena=a;try{localStorage.setItem('coilArena',a?'1':'0')}catch(e){}
+  isHost=true;broadcast=false;hostPeer='';lastSnap=0;roomAt=NOW();lastPres='';
+  reset();syncPres();menus();
+}
+function netText(){
+  if(!arena)return 'Solo: just you and the computer snakes.';
+  if(roomState==='pending')return 'Connecting to the server. The first visit can take up to a minute while it wakes up...';
+  if(roomState==='none')return 'Multiplayer is not available in this view, so you are playing alone.';
+  const n=`${peerN} of ${ARENA_MAX} here.`;
+  return isHost?(broadcast?`You are hosting this match. ${n}`:`Waiting for friends. ${n}`):`Joined a friend's match. ${n}`}
+(async()=>{
+  try{
+    if(!(window.claude&&window.claude.use)){roomState='none';return}
+    const r=await window.claude.use('room');
+    if(!r){roomState='none';menus();return}
+    room=r;roomState='on';roomAt=NOW();
+    const dead=()=>{room=null;roomState='none';isHost=true;broadcast=false;menus()};
+    r.on('snap',onSnap,dead);r.on('od',onOd,dead);r.on('of',onOf,dead);r.on('fate',onFate,dead);r.onPeers(onPeersChange,dead);
+    syncPres();send('snap',{hello:1});
+    let n=0;const iv=setInterval(()=>{if(canSend||!room||++n>10)return clearInterval(iv);send('snap',{hello:1})},1500);
+  }catch(e){roomState='none'}
+})();
+let pa=-9,pb=-1;
+setInterval(()=>{if(!room||isHost||!playing)return;const a=Math.round(aim*100)/100,b=boosting?1:0;if(a!==pa||b!==pb){pa=a;pb=b;room.presence({a,b}).catch(()=>{})}},90);
+setInterval(evalRole,500);
+
+/* ---------- drawing ---------- */
+function circle(c,x,y,r,col){c.fillStyle=col;c.beginPath();c.arc(x,y,r,0,TAU);c.fill()}
+function poly(c,pts,col){c.fillStyle=col;c.beginPath();pts.forEach((p,i)=>i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1]));c.closePath();c.fill()}
+function drawHat(c,hat,x,y,a,r){
+  if(hat==='none')return;
+  c.save();c.translate(x,y);c.rotate(a+Math.PI/2);c.scale(r/10,r/10);
+  if(hat==='cap'){circle(c,0,4,10,'#e5484d');c.fillStyle='#b4232a';c.fillRect(-7,-12,14,9);circle(c,0,4,2.5,'#fff')}
+  if(hat==='party'){poly(c,[[-9,8],[9,8],[0,-17]],'#ff5fa2');poly(c,[[-5,0],[5,0],[3,-5],[-3,-5]],'#ffe066');circle(c,0,-17,3.5,'#fff')}
+  if(hat==='phones'){c.strokeStyle='#222';c.lineWidth=4;c.beginPath();c.arc(0,2,13,Math.PI,0);c.stroke();circle(c,-13,3,5.5,'#ff9b42');circle(c,13,3,5.5,'#ff9b42')}
+  if(hat==='horns'){poly(c,[[-12,3],[-14,-13],[-3,-2]],'#f3e6c8');poly(c,[[12,3],[14,-13],[3,-2]],'#f3e6c8')}
+  if(hat==='tophat'){circle(c,0,5,13,'#15151c');circle(c,0,5,8,'#2b2b38');c.strokeStyle='#e5484d';c.lineWidth=2.5;c.beginPath();c.arc(0,5,8,0,TAU);c.stroke()}
+  if(hat==='halo'){c.strokeStyle='#ffe680';c.lineWidth=3.5;c.beginPath();c.ellipse(0,7,12,7,0,0,TAU);c.stroke()}
+  if(hat==='crown'){poly(c,[[-11,10],[-12,-6],[-5,1],[0,-10],[5,1],[12,-6],[11,10]],'#ffc83d');circle(c,0,5,2.5,'#e5484d')}
+  c.restore();
+}
+function drawSnake(c,s,seen){
+  const r=radius(s),b=s.body;
+  c.lineCap='round';c.lineJoin='round';
+  const path=()=>{c.beginPath();let on=false;for(let i=b.length-1;i>=0;i-=2){const p=b[i];if(seen(p)){if(on)c.lineTo(p.x,p.y);else{c.moveTo(p.x,p.y);c.lineTo(p.x,p.y);on=true}}else on=false}c.lineTo(b[0].x,b[0].y);c.stroke()};
+  c.strokeStyle='#0006';c.lineWidth=r*2+3;path();
+  c.strokeStyle=s.color;c.lineWidth=r*2;path();
+  if(s.pattern==='stripes'){c.setLineDash([6,14]);c.strokeStyle='#ffffff55';c.lineWidth=r*1.9;c.lineCap='butt';path()}
+  else if(s.pattern==='bands'){c.setLineDash([16,16]);c.strokeStyle='#ffffffcc';c.lineWidth=r*1.9;c.lineCap='butt';path()}
+  else if(s.pattern==='dots'){c.setLineDash([0,18]);c.strokeStyle='#00000055';c.lineWidth=r;path()}
+  else if(s.pattern==='rainbow'){for(let i=b.length-1;i>=0;i-=3)if(seen(b[i]))circle(c,b[i].x,b[i].y,r*.85,`hsl(${i*5%360},90%,62%)`)}
+  else{c.strokeStyle='#ffffff2a';c.lineWidth=r*.7;path()}
+  c.setLineDash([]);
+  if(!seen(b[0]))return;
+  circle(c,s.x,s.y,r*1.08,s.color);
+  for(const side of[-1,1]){const ex=s.x+Math.cos(s.a+side*.75)*r*.7,ey=s.y+Math.sin(s.a+side*.75)*r*.7;circle(c,ex,ey,r*.34,'#fff');circle(c,ex+Math.cos(s.a)*1.8,ey+Math.sin(s.a)*1.8,r*.18,'#000')}
+  drawHat(c,s.hat,s.x-Math.cos(s.a)*r*.5,s.y-Math.sin(s.a)*r*.5,s.a,r);
+}
+function drawCrate(c,x,y,k){c.fillStyle='#b5772c';c.fillRect(x-20*k,y-20*k,40*k,40*k);c.strokeStyle='#ffc83d';c.lineWidth=4*k;c.strokeRect(x-20*k,y-20*k,40*k,40*k);c.beginPath();c.moveTo(x-20*k,y-20*k);c.lineTo(x+20*k,y+20*k);c.moveTo(x+20*k,y-20*k);c.lineTo(x-20*k,y+20*k);c.stroke()}
+function minimap(){
+  const size=Math.min(170,Math.max(104,W*.28)),rad=size/2,x=W-rad-16,y=H-rad-18,k=rad/(R+150);
+  circle(g,x,y,rad,'#081722d8');g.strokeStyle='#ff6b5e';g.lineWidth=2;g.beginPath();g.arc(x,y,R*k,0,TAU);g.stroke();
+  for(const s of snakes){const mine=s===me,px=x+clamp(s.x,-R-140,R+140)*k,py=y+clamp(s.y,-R-140,R+140)*k;
+    circle(g,px,py,mine?4.5:Math.min(4,1.6+s.score/1200),mine?'#fff':s.color);
+    if(mine){g.strokeStyle='#4fe0b0';g.lineWidth=2;g.beginPath();g.arc(px,py,7,0,TAU);g.stroke()}}
+  for(const c of crates)drawCrate(g,x+c.x*k,y+c.y*k,.2);
+}
+function draw(){
+  const d=Math.min(2,devicePixelRatio||1);
+  if(W!==cv.clientWidth||H!==cv.clientHeight){W=cv.clientWidth;H=cv.clientHeight;cv.width=W*d;cv.height=H*d}
+  const f=(playing&&me)||snakes[0]||{x:0,y:0,score:0};cam.x=f.x;cam.y=f.y;cam.z=clamp(Math.max(W,H)/1100,.62,1)*(1-Math.min(.35,Math.sqrt(f.score)/600));
+  g.setTransform(d,0,0,d,0,0);g.fillStyle='#081722';g.fillRect(0,0,W,H);
+  g.save();g.translate(W/2,H/2);g.scale(cam.z,cam.z);g.translate(-cam.x,-cam.y);
+  const hw=W/2/cam.z+40,hh=H/2/cam.z+40,seen=p=>Math.abs(p.x-cam.x)<hw&&Math.abs(p.y-cam.y)<hh;
+  for(let x=Math.floor((cam.x-hw)/70)*70;x<cam.x+hw;x+=70)for(let y=Math.floor((cam.y-hh)/70)*70;y<cam.y+hh;y+=70)circle(g,x,y,2,'#183649');
+  g.strokeStyle='#ff6b5e';g.lineWidth=12;g.beginPath();g.arc(0,0,R,0,TAU);g.stroke();
+  for(const o of orbs)if(seen(o))circle(g,o.x,o.y,o.nat?4:Math.min(7,3+Math.sqrt(o.v)*.45),o.c||(o.nat?`hsl(${o.h|0},80%,65%)`:'#ffd66b'));
+  for(const c of crates)if(seen(c))drawCrate(g,c.x,c.y,1);
+  for(let i=snakes.length-1;i>=0;i--)drawSnake(g,snakes[i],seen);
+  g.fillStyle='#eefaf7';g.font='700 12px Nunito,system-ui';g.textAlign='center';
+  for(const s of snakes)if(seen(s))g.fillText(`${s===me?'You':s.name} · ${fmt(s.score)}`,s.x,s.y-radius(s)-16);
+  if(playing&&me){
+    const r=radius(me),ax=me.x+Math.cos(aim)*(r+26),ay=me.y+Math.sin(aim)*(r+26),tip=(a,l)=>[ax+Math.cos(aim+a)*l,ay+Math.sin(aim+a)*l];
+    poly(g,[tip(0,10),tip(2.4,8),tip(-2.4,8)],'#ffffffe0');
+    if(me.safe>0){g.strokeStyle='#4fe0b0aa';g.lineWidth=3;g.beginPath();g.arc(me.x,me.y,r+9,0,TAU);g.stroke()}
+    if(me.hold>0){g.strokeStyle='#ffc83d';g.lineWidth=6;g.beginPath();g.arc(me.x,me.y,r+14,-1.57,-1.57+TAU*Math.min(1,me.hold/7));g.stroke()}
+  }
+  g.restore();
+  if(playing&&me){
+    minimap();
+    for(const c of crates){const dx=c.x-me.x,dy=c.y-me.y;if(Math.abs(dx)>hw||Math.abs(dy)>hh){const a=Math.atan2(dy,dx),m=Math.min(W,H)*.3;drawCrate(g,W/2+Math.cos(a)*m,H/2+Math.sin(a)*m,.3)}}
+  }
+}
+function hud(){
+  $('carry').textContent=playing&&me?fmt(me.score):0;$('bank').textContent=fmt(save.bank);
+  const goal=playing&&me&&GOALS.find(x=>!me.goals.includes(x[0]));
+  $('next').textContent=goal?`Goal ${fmt(goal[0])}: +${fmt(goal[1])}`:'';
+  $('bar').hidden=!goal;if(goal)$('bar').firstChild.style.width=Math.min(100,me.score/goal[0]*100)+'%';
+  let t='';
+  if(playing&&me){const left=R-Math.hypot(me.x,me.y);t=left<0?`Cashing out ${fmt(cashPay(me))} in ${Math.max(1,Math.ceil(7-me.hold))}`:me.coiling?'Coil closing':`Red circle: ${Math.ceil(left/10)} m`}
+  if($('away').textContent!==t)$('away').textContent=t;
+  if(Date.now()>toastUntil&&$('toast').textContent)$('toast').textContent='';
+}
+function board(){
+  const sorted=[...snakes].sort((a,b)=>b.score-a.score),top=sorted.slice(0,5);
+  if(playing&&me&&!top.includes(me))top.push(me);
+  $('board').innerHTML=top.map(s=>`<div class="${s===me?'me':''}"><span>${sorted.indexOf(s)+1}. ${s===me?'You':s.name}</span><span>${fmt(s.score)}</span></div>`).join('');
+}
+function clock(){
+  const now=Date.now();
+  if(isHost&&now>=endsAt)reset();
+  if(isHost&&now>=nextCrate){nextCrate+=60000;if(nextCrate<now)nextCrate=now+60000;if(crates.length<3){crates.push(spot());for(const s of snakes)if(s.owner)fate(s.owner,'toast',0,'A crate landed. Check the map')}}
+  const t=Math.max(0,Math.ceil((endsAt-now)/1000)),txt=`${arena?'Arena':'Server'} ${Math.floor(t/60)}:${String(t%60).padStart(2,'0')} · ${MODES[roundMode].label}${roomState==='on'?` · ${peerN} online`:''}`;
+  if($('clock').textContent!==txt)$('clock').textContent=txt;$('clock').style.color=t<=60?'#ff6b5e':'';
+  const wait=Math.ceil((deadUntil-now)/1000),label=wait>0?`Rejoin in ${wait}`:$('title').textContent==='Coil Vault'?'Play':'Rejoin server';
+  if($('play').textContent!==label)$('play').textContent=label;$('play').disabled=wait>0;
+}
+
+/* ---------- menus ---------- */
+function el(tag,props,parent){const e=Object.assign(document.createElement(tag),props);if(parent)parent.append(e);return e}
+function row(parent,name,desc,label,off,fn){const d=el('div',{className:'item'},parent),t=el('div',{},d);el('b',{textContent:name},t);el('span',{textContent:desc},t);return el('button',{textContent:label,disabled:off,onclick:fn},d)}
+function pick(parent,entries,current,fn){parent.textContent='';for(const[val,label,off]of entries){const b=el('button',{textContent:label,disabled:!!off,onclick:()=>fn(val)},parent);b.setAttribute('aria-pressed',val===current)}}
+const priceOf=k=>Math.round(ITEMS[k].cost*Math.pow(1.7,save[k]));
+const rate=()=>save.plot*2*(1+.5*save.soil);
+function grow(){const now=Date.now(),mins=Math.max(0,(now-save.at)/60000);save.stored=Math.min(rate()*480,save.stored+mins*rate());save.at=now}
+function buy(k){grow();const c=priceOf(k);if(save.bank<c||save[k]>=ITEMS[k].max)return;save.bank-=c;save[k]++;persist();menus()}
+function upgrade(parent,k){const it=ITEMS[k],full=save[k]>=it.max;row(parent,`${it.name} (${save[k]}/${it.max})`,it.desc,full?'Maxed':`Buy ${fmt(priceOf(k))}`,full||save.bank<priceOf(k),()=>buy(k))}
+/* cosmetics: buy once, then equip */
+function wear(slot,id,cost){
+  const tag=slot+':'+id;
+  if(cost&&!save.owned.includes(tag)){if(save.bank<cost)return;save.bank-=cost;save.owned.push(tag)}
+  save[slot]=id;persist();menus();
+}
+function prestige(){
+  if(save.bank<PRESTIGE)return;
+  if(Date.now()>confirmPrestige){confirmPrestige=Date.now()+5000;menus();return}
+  confirmPrestige=0;save.prestige++;Object.assign(save,{bank:0,start:0,magnet:0,boost:0,plot:0,soil:0,stored:0,stake:0,at:Date.now()});persist();if(isHost)reset();menus();
+}
+const BETS=[50,200,1000,5000],SPINS=[[0,55],[1.5,27],[2,13],[5,5]];
+let bet=50,spinning=false,spinText='?',spinNote='Pick a bet, then spin.';
+function spinWheel(){
+  if(spinning||save.bank<bet)return;
+  save.bank-=bet;let roll=Math.random()*100,m=0;for(const[x,p]of SPINS){if(roll<p){m=x;break}roll-=p}
+  const stake=bet,won=Math.floor(stake*m);save.bank+=won;persist();spinning=true;spinNote='Spinning…';let n=0;menus();
+  const t=setInterval(()=>{spinText=SPINS[n%4][0]+'x';if(++n>12){clearInterval(t);spinning=false;spinText=m+'x';spinNote=won?`You got ${fmt(won)} back from a ${fmt(stake)} bet.`:`No win. You lost ${fmt(stake)}.`}menus()},80);
+}
+function menus(){
+  grow();
+  $('vault').textContent=`Vault: ${fmt(save.bank)} points`+(save.prestige?` · Prestige ${save.prestige}`:'');
+  pick($('modes'),Object.entries(MODES).map(([k,m])=>[k,`${m.label} ${m.mult}x`]),isHost?save.mode:roundMode,v=>{save.mode=v;persist();if(isHost&&v!==roundMode)reset();menus()});
+  pick($('where'),[[false,'Solo vs bots'],[true,roomState==='none'?'Friends arena (unavailable)':'Friends arena',roomState==='none']],arena,setPlay);
+  $('whereinfo').textContent=arena?`A small arena for up to ${ARENA_MAX} real players. No computer snakes. Only people with this link can join.`:'Just you against the computer snakes on the full map.';
+  $('modeinfo').textContent=isHost?MODES[save.mode].info:`This match is on ${MODES[roundMode].label}. Only the host can change it.`;
+  $('net').textContent=netText();syncPres();
+  if(save.stake>save.bank)save.stake=0;
+  pick($('stakes'),STAKES.map(v=>[v,v?`Stake ${v>=1000?v/1000+'k':v}`:'No stake',v>save.bank]),save.stake,v=>{save.stake=v;persist();menus()});
+  $('stakeinfo').textContent=save.stake?`Pay ${fmt(save.stake)} from your vault and start ${fmt(save.stake*1.3)} bigger. Crash and it is gone. The extra 30% counts after you grow that much.`:'You can pay vault points to start bigger. It is a risk.';
+
+  const shop=$('shop');shop.textContent='';
+  for(const k of['start','magnet','boost'])upgrade(shop,k);
+  el('h2',{textContent:'Run goals (paid to your vault)'},shop);
+  el('p',{textContent:GOALS.map(([a,p])=>`${fmt(a)} → +${fmt(p)}`).join('  ·  ')},shop);
+  el('h2',{textContent:'Prestige'},shop);
+  row(shop,`Prestige ${save.prestige+1}`,`Needs ${fmt(PRESTIGE)} in your vault. Resets vault, upgrades and farm. You start 500 bigger each run. Computer snakes get bigger, faster and sharper. Looks stay yours.`,Date.now()<confirmPrestige?'Tap to confirm':'Prestige',save.bank<PRESTIGE,prestige);
+
+  const st=$('style');st.textContent='';
+  el('canvas',{id:'preview',width:760,height:220},st);
+  el('h2',{textContent:'Color'},st);
+  const colors=el('div',{className:'pick'},st);
+  COLORS.forEach(([c,cost],i)=>{const have=!cost||save.owned.includes('color:'+i),b=el('button',{className:'dot',textContent:have?'':cost>=1000?cost/1000+'k':cost,disabled:!have&&save.bank<cost,onclick:()=>wear('color',i,cost)},colors);b.style.background=c;b.style.color=i===8?'#fff':'#000';b.setAttribute('aria-pressed',save.color===i);b.setAttribute('aria-label','Color '+(i+1)+(have?'':', costs '+cost))});
+  for(const[slot,list,title]of[['pattern',PATTERNS,'Pattern'],['hat',HATS,'Hat']]){
+    el('h2',{textContent:title},st);const box=el('div',{className:'pick'},st);
+    pick(box,Object.entries(list).map(([k,[n,cost]])=>{const have=!cost||save.owned.includes(slot+':'+k);return[k,have?n:`${n} · ${fmt(cost)}`,!have&&save.bank<cost]}),save[slot],k=>wear(slot,k,list[k][1]));
+  }
+  preview();
+
+  const farm=$('farm');farm.textContent='';const n=Math.floor(save.stored);
+  row(farm,'Harvest',save.plot?`${fmt(n)} ready. Growing ${rate()} a minute, holds up to 8 hours.`:'Buy a plot to start growing points.',`Collect ${fmt(n)}`,n<1,()=>{grow();const k=Math.floor(save.stored);save.bank+=k;save.stored-=k;persist();menus()});
+  upgrade(farm,'plot');upgrade(farm,'soil');
+
+  const sp=$('spin');sp.textContent='';
+  el('p',{textContent:'A game of chance with pretend points only.'},sp);
+  el('div',{id:'reel',textContent:spinText},sp);
+  el('p',{textContent:spinNote},sp);
+  pick(el('div',{className:'pick'},sp),BETS.map(v=>[v,`Bet ${fmt(v)}`,spinning]),bet,v=>{bet=v;menus()});
+  el('button',{textContent:'Spin',disabled:spinning||save.bank<bet,onclick:spinWheel},sp);
+  el('h2',{textContent:'Odds'},sp);
+  const tb=el('table',{},sp);for(const[m,p]of SPINS){const tr=el('tr',{},tb);el('td',{textContent:m?`${m}x your bet back`:'Lose your bet'},tr);el('td',{textContent:p+'%'},tr)}
+  el('p',{textContent:'Over many spins you get back about 92 of every 100 points, so you usually end up with less.'},sp);
+}
+function preview(){
+  const p=$('preview');if(!p)return;const c=p.getContext('2d');c.setTransform(2,0,0,2,0,0);c.clearRect(0,0,380,110);
+  const body=Array.from({length:40},(_,i)=>({x:270-i*5,y:58+Math.sin(i/6)*16}));
+  const a=Math.atan2(body[0].y-body[3].y,body[0].x-body[3].x);
+  const s={body,x:body[0].x,y:body[0].y,a,score:4000,color:COLORS[save.color][0],pattern:save.pattern,hat:save.hat};
+  drawSnake(c,s,()=>true);
+}
+function tab(name){for(const x of $('tabs').children){x.setAttribute('aria-pressed',x.dataset.tab===name);$(x.dataset.tab).hidden=x.dataset.tab!==name}}
+for(const b of $('tabs').children)b.onclick=()=>{tab(b.dataset.tab);menus()};
+setInterval(()=>{if(!$('menu').hidden&&!$('farm').hidden){menus();persist()}},5000);
+
+/* ---------- input ---------- */
+const held=new Set(),DIRS={KeyW:[0,-1],ArrowUp:[0,-1],KeyS:[0,1],ArrowDown:[0,1],KeyA:[-1,0],ArrowLeft:[-1,0],KeyD:[1,0],ArrowRight:[1,0]};
+function steerKeys(){let x=0,y=0;for(const k of held){x+=DIRS[k][0];y+=DIRS[k][1]}if(x||y)aim=Math.atan2(y,x)}
+const point=e=>{const r=cv.getBoundingClientRect();aim=Math.atan2(e.clientY-r.top-r.height/2,e.clientX-r.left-r.width/2)};
+cv.onpointermove=cv.onpointerdown=point;
+const bb=$('boost');bb.onpointerdown=()=>boosting=true;bb.onpointerup=bb.onpointerleave=bb.onpointercancel=()=>boosting=false;bb.oncontextmenu=e=>e.preventDefault();
+addEventListener('keydown',e=>{if(!playing)return;if(e.code==='Space'){boosting=true;e.preventDefault()}else if(DIRS[e.code]){held.add(e.code);steerKeys();e.preventDefault()}});
+addEventListener('keyup',e=>{if(e.code==='Space')boosting=false;held.delete(e.code)});
+addEventListener('blur',()=>{boosting=false;held.clear()});
+$('play').onclick=join;
+
+$('nick').value=save.nick;$('nick').oninput=()=>{save.nick=$('nick').value;persist();syncPres()};
+/* the simulation runs on a timer so a hosting tab keeps going; drawing runs per frame */
+let lastT=NOW();
+const findMe=()=>snakes.find(s=>s.owner===myPeer)||null;
+function step(){
+  const t=NOW();let dt=Math.min(.3,(t-lastT)/1000);lastT=t;
+  me=findMe();clock();
+  while(dt>0){const h=Math.min(.033,dt);dt-=h;if(isHost){if(arena)readPeers();update(h);hostSend(h)}else mirror(h)}
+  me=findMe();
+  if(playing){
+    if(me){if(!seen){seen=true;if(pendStake){save.bank-=pendStake;pendStake=0;persist()}}goneAt=0}
+    else if(!isHost){
+      if(!seen&&NOW()-waitAt>5000){pendStake=0;end('Could not join','The host did not answer. Press Rejoin to try again.')}
+      else if(seen){goneAt=goneAt||NOW();if(NOW()-goneAt>2000)end('You crashed','Your snake was lost. Your carried points are gone.')}
+    }
+  }
+}
+setInterval(step,16);setInterval(board,400);setInterval(()=>{if(!$('menu').hidden)menus()},2000);
+function frame(){draw();hud();requestAnimationFrame(frame)}
+reset();menus();requestAnimationFrame(frame);
+</script>
+
+</body></html>
