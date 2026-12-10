@@ -161,7 +161,7 @@ small{color:var(--mute)}
 </div>
 <script>
 const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
-let R=2200;const R_BIG=2200,R_ARENA=1000,ARENA_MAX=7,SP=7,ROUND=600000,TAU=Math.PI*2;
+let R=2200;const R_BIG=2600,R_ARENA=1400,ARENA_MAX=7,SP=7,ROUND=600000,TAU=Math.PI*2;
 const NAMES=['Noodle','Ziggy','Pickle','Mamba Jo','Twist','Biscuit','Fang','Loopy','Sprout','Rattles','Mochi','Viper Vee','Pretzel','Slinky','Nacho','Zig Zag','Pepper','Bamboo','Comet','Gumbo','Kiwi','Dash','Waffles','Sizzle','Banjo','Jellybean','Nimbus','Toffee','Rocket','Pudding','Cobra Kit','Squiggle','Marble','Taco','Pixel','Ginger','Bolt','Olive','Jinx','Sunny'];
 const MODES={
  easy:{label:'Easy',bots:15,speed:.86,mult:1,hunt:.2,info:'15 slower snakes. Cash outs pay 1x.'},
@@ -189,10 +189,11 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const turnTo=(from,to)=>Math.atan2(Math.sin(to-from),Math.cos(to-from));
 
 let W,H,snakes=[],orbs=[],crates=[],me=null,playing=false,aim=0,boosting=false,hold=0,cam={x:0,y:0,z:1};
+const wantMode=()=>arena?'easy':save.mode,crateGap=()=>arena?12000:60000;
 let endsAt=0,roundMode='easy',nextCrate=0,deadUntil=0,toastUntil=0,confirmPrestige=0;
 save.nick=save.nick||'';
 let arena=true;try{arena=localStorage.getItem('coilArena')!=='0'}catch(e){}
-const NAT=()=>R<2000?280:900,botCount=()=>arena?0:MODES[roundMode].bots;
+const NAT=()=>R<2000?520:1100,botCount=()=>arena?0:MODES[roundMode].bots;
 const clean=t=>String(t==null?'':t).replace(/[^\p{L}\p{N} _\-]/gu,'').slice(0,12)||'Player';
 /* ---- multiplayer: one player's browser hosts the match, the others mirror it ---- */
 let room=null,roomState='pending',myPeer='me',isHost=true,broadcast=false,canSend=false,roomAt=0,lastSnap=0,hostPeer='',wPrestige=0;
@@ -211,7 +212,7 @@ function buildBodies(){bodyGrid=new Map();for(const s of snakes){const r=radius(
 
 /* ---------- snakes and orbs ---------- */
 const radius=s=>9+Math.min(7,Math.log10(1+s.score/25)*2.8);
-const segs=s=>Math.min(1100,Math.floor(16+Math.min(s.score,2000)/4+Math.sqrt(Math.max(0,s.score-2000))*3));
+const segs=s=>Math.min(700,Math.floor(12+Math.min(s.score,2000)/7+Math.sqrt(Math.max(0,s.score-2000))*1.8));
 const spot=()=>{const a=rnd(0,TAU),r=Math.sqrt(Math.random())*(R-250);return{x:Math.cos(a)*r,y:Math.sin(a)*r}};
 const orb=(x,y,v=1,extra)=>{const id=++oid;return Object.assign({id,x:Math.round(x),y:Math.round(y),v,h:(id*47)%360},extra)};
 function addOrb(x,y,v=1,extra){const o=orb(x,y,v,extra);orbs.push(o);pendNew.push([o.id,o.x,o.y,o.v,(o.nat?1:0)|(o.loot?2:0)]);return o}
@@ -229,7 +230,7 @@ function make(name,color,bot){
 function addBot(){const n=NAMES.filter(n=>!snakes.some(s=>s.name===n));snakes.push(make(n[Math.random()*n.length|0]||'Noodle II',`hsl(${rnd(0,360)|0},75%,62%)`,true))}
 function reset(){
   for(const s of snakes)if(s.owner)fate(s.owner,'time',Math.floor(cashValue(s)/2));
-  ep++;endsAt=Date.now()+ROUND;nextCrate=Date.now()+60000;roundMode=save.mode;R=arena?R_ARENA:R_BIG;me=null;playing=false;snakes=[];orbs=[];crates=[];pendNew=[];pendGone=[];
+  ep++;endsAt=Date.now()+ROUND;nextCrate=Date.now()+crateGap();roundMode=wantMode();R=arena?R_ARENA:R_BIG;me=null;playing=false;snakes=[];orbs=[];crates=[];pendNew=[];pendGone=[];
   for(let i=0;i<NAT();i++){const p=spot();addOrb(p.x,p.y,1,{nat:1})}
   for(let i=0;i<botCount();i++)addBot();
 }
@@ -305,7 +306,7 @@ function join(){
   if(isHost&&arena&&snakes.filter(s=>s.owner).length>=ARENA_MAX){end('Arena full',`All ${ARENA_MAX} spots are taken. Try again in a moment.`);return}
   const stake=save.stake<=save.bank?save.stake:0;
   if(isHost){
-    if(Date.now()>=endsAt||save.mode!==roundMode)reset();
+    if(Date.now()>=endsAt||wantMode()!==roundMode)reset();
     save.bank-=stake;me=spawnFor(myPeer,{...myInfo(),stake});aim=me.a;seen=true;
   }else{
     pendStake=stake;seen=false;waitAt=NOW();goneAt=0;
@@ -343,7 +344,7 @@ function squeeze(m,dt){
     if(Math.abs(sum)<5.3)continue;
     m.coiling=true;const keep=radius(m)+radius(o)+34;
     for(let i=0;i<=count+40&&i<m.body.length;i++){const p=m.body[i],dx=o.x-p.x,dy=o.y-p.y,d=Math.hypot(dx,dy);
-      if(d>keep){const step=Math.min(22*dt,d-keep);p.x+=dx/d*step;p.y+=dy/d*step}}
+      if(d>keep){const step=Math.min(15*dt,d-keep);p.x+=dx/d*step;p.y+=dy/d*step}}
     m.x=m.body[0].x;m.y=m.body[0].y;break;
   }
 }
@@ -475,7 +476,7 @@ function becomeHost(bc){
   const ps=room?room.peers():[];
   if(ps.length){const here=new Set(ps.map(p=>p.peer));snakes=snakes.filter(s=>!s.owner||here.has(s.owner));for(const p of ps)done[p.peer]=+(p.presence&&p.presence.play)||0}
   for(const s of snakes){s.hunter=!!s.bot&&Math.random()<MODES[roundMode].hunt;s.safe=0;s.think=0;s.drain=0;if(!s.up)s.up=[0,0,0];if(s.owner&&!s.goals)s.goals=[]}
-  nextCrate=Date.now()+60000;
+  nextCrate=Date.now()+crateGap();
   if(!snakes.length||!endsAt)reset();
   menus();
 }
@@ -632,7 +633,7 @@ function board(){
 function clock(){
   const now=Date.now();
   if(isHost&&now>=endsAt)reset();
-  if(isHost&&now>=nextCrate){nextCrate+=60000;if(nextCrate<now)nextCrate=now+60000;if(crates.length<3){crates.push(spot());for(const s of snakes)if(s.owner)fate(s.owner,'toast',0,'A crate landed. Check the map')}}
+  if(isHost&&now>=nextCrate){nextCrate+=crateGap();if(nextCrate<now)nextCrate=now+crateGap();if(crates.length<(arena?5:3)){crates.push(spot());for(const s of snakes)if(s.owner)fate(s.owner,'toast',0,'A crate landed. Check the map')}}
   const t=Math.max(0,Math.ceil((endsAt-now)/1000)),txt=`${arena?'Arena':'Server'} ${Math.floor(t/60)}:${String(t%60).padStart(2,'0')} · ${MODES[roundMode].label}${roomState==='on'?` · ${peerN} online`:''}`;
   if($('clock').textContent!==txt)$('clock').textContent=txt;$('clock').style.color=t<=60?'#ff6b5e':'';
   const wait=Math.ceil((deadUntil-now)/1000),label=wait>0?`Rejoin in ${wait}`:$('title').textContent==='Coil Vault'?'Play':'Rejoin server';
@@ -670,10 +671,10 @@ function spinWheel(){
 function menus(){
   grow();
   $('vault').textContent=`Vault: ${fmt(save.bank)} points`+(save.prestige?` · Prestige ${save.prestige}`:'');
-  pick($('modes'),Object.entries(MODES).map(([k,m])=>[k,`${m.label} ${m.mult}x`]),isHost?save.mode:roundMode,v=>{save.mode=v;persist();if(isHost&&v!==roundMode)reset();menus()});
+  pick($('modes'),Object.entries(MODES).filter(([k])=>!arena||k==='easy').map(([k,m])=>[k,`${m.label} ${m.mult}x`]),arena?'easy':isHost?save.mode:roundMode,v=>{if(arena)return;save.mode=v;persist();if(isHost&&v!==roundMode)reset();menus()});
   pick($('where'),[[false,'Solo vs bots'],[true,roomState==='none'?'Friends arena (unavailable)':'Friends arena',roomState==='none']],arena,setPlay);
   $('whereinfo').textContent=arena?`A small arena for up to ${ARENA_MAX} real players. No computer snakes. Only people with this link can join.`:'Just you against the computer snakes on the full map.';
-  $('modeinfo').textContent=isHost?MODES[save.mode].info:`This match is on ${MODES[roundMode].label}. Only the host can change it.`;
+  $('modeinfo').textContent=arena?'The Friends arena is always Easy 1x, so everyone gets the regular payout against real people.':isHost?MODES[save.mode].info:`This match is on ${MODES[roundMode].label}. Only the host can change it.`;
   $('net').textContent=netText();syncPres();
   if(save.stake>save.bank)save.stake=0;
   pick($('stakes'),STAKES.map(v=>[v,v?`Stake ${v>=1000?v/1000+'k':v}`:'No stake',v>save.bank]),save.stake,v=>{save.stake=v;persist();menus()});
